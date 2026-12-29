@@ -429,3 +429,60 @@ func TestEnsureDestPtr(t *testing.T) {
 		t.Errorf("valid pointer should pass, got: %v", err)
 	}
 }
+
+func TestStableCacheDoesNotJoinInvalidatedLoad(t *testing.T) {
+	for _, op := range []string{"del", "set"} {
+		t.Run(op, func(t *testing.T) {
+			mr, client := setupRedis(t)
+			defer mr.Close()
+			defer client.Close()
+			c := NewStableCache(client, WithJitter(0))
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			started, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+			expires := time.Now().Add(time.Minute)
+			go func() {
+				var old string
+				done <- c.GetOrLoadUntil(ctx, "key", expires, &old, func(context.Context) (any, error) {
+					close(started)
+					select {
+					case <-release:
+						return "旧值", nil
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					}
+				})
+			}()
+			select {
+			case <-started:
+			case err := <-done:
+				t.Fatal("初次加载未启动", err)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			var err error
+			if op == "set" {
+				err = c.Set(ctx, "key", "新值", time.Minute)
+			} else {
+				err = c.Del(ctx, "key")
+			}
+			if err != nil {
+				close(release)
+				t.Fatal(err)
+			}
+			var got string
+			err = c.GetOrLoadUntil(ctx, "key", expires, &got, func(context.Context) (any, error) { return "重新加载", nil })
+			close(release)
+			if prev := <-done; prev != nil {
+				t.Fatal(prev)
+			}
+			if err != nil || op == "set" && got != "新值" || op == "del" && got != "重新加载" {
+				t.Fatal("失效后复用了旧结果", got, err)
+			}
+			var stored string
+			if err = c.GetOrLoadUntil(ctx, "key", expires, &stored, func(context.Context) (any, error) { return "未回填", nil }); err != nil || stored != got {
+				t.Fatal("旧加载覆盖了新值", stored, err)
+			}
+		})
+	}
+}
