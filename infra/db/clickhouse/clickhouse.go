@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"log/slog"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -109,8 +111,10 @@ func buildClickHouseOptions(cfg *Config) *clickhouse.Options {
 		MaxOpenConns:    cfg.MaxOpenConns,
 		MaxIdleConns:    cfg.MaxIdleConns,
 		ConnMaxLifetime: cfg.ConnMaxLifetime,
-		Debug:           cfg.Debug,
 		BlockBufferSize: cfg.BlockBufferSize,
+	}
+	if cfg.Debug {
+		chOpts.Logger = slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	}
 
 	// Settings

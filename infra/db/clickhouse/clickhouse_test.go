@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -52,6 +53,19 @@ func TestNewRejectsNilContext(t *testing.T) {
 	_, err := New(nilContext, DefaultConfig())
 	if err == nil || !strings.Contains(err.Error(), "context must not be nil") {
 		t.Fatalf("New(nil, ...) error = %v", err)
+	}
+}
+
+func TestDebugOptionEnablesDriverLogger(t *testing.T) {
+	if opts := buildClickHouseOptions(DefaultConfig()); opts.Logger != nil {
+		t.Fatal("driver logging must be disabled by default")
+	}
+	for _, enabled := range []bool{true, false} {
+		cfg := DefaultConfig().Apply(WithDebug(enabled))
+		logger := buildClickHouseOptions(cfg).Logger
+		if enabled != (logger != nil && logger.Enabled(t.Context(), slog.LevelDebug)) {
+			t.Fatalf("driver debug logging does not match WithDebug(%t)", enabled)
+		}
 	}
 }
 
