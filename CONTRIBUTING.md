@@ -19,6 +19,8 @@ Windows Job 内存门禁使用已有 `gcc` 编译原生 Win32 载荷，保留 51
 
 工作流检查统一使用 `bash scripts/check-workflows.sh`，本地与 CI 都须安装 ShellCheck；入口固定 actionlint 版本，不因缺少 ShellCheck 静默省略 shell 检查。
 
+三平台 lint 使用 `ci.yml` 中固定的 golangci-lint 版本。本地复现时使用同一版本，升级最低 Go 版本时核对该分析器是否支持新的 Go 版本线。
+
 ## 验证与发布
 
 PR、main 的自动验证由核心 CI 和 API Compatibility 负责。API 检查以最新稳定已发布 tag 为 base，保留批准 breaking 清单和 `--allow-empty`，归档 API 变更分类与比较输入。发布入口将分类与候选版本一起核对：本项目约定 `v0.x` patch 不得破坏导出 API；`v1` 以后兼容 API 新增至少升 minor，破坏式变更升 major。`v0.x` 的 patch 约定是项目兼容承诺，详见 [COMPATIBILITY.md](COMPATIBILITY.md)。
