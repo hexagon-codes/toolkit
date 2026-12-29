@@ -271,7 +271,7 @@ func (c *UnstableCache) getOrLoadInternal(
 
 		value, loadErr := loader(sharedCtx)
 		if loadErr != nil {
-			if !redisFallback && c.isNotFound(loadErr) {
+			if !redisFallback && c.opts.NegativeTTL > 0 && c.isNotFound(loadErr) {
 				if writeErr := c.setIfCurrent(sharedCtx, fullKey, packNotFound(), c.opts.NegativeTTL, generation); writeErr != nil {
 					c.onError(sharedCtx, "unstable_set_negative", fullKey, writeErr)
 				}

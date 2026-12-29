@@ -409,7 +409,7 @@ cache := redis.NewStableCache(rdb, redis.WithJitter(0))
 
 ### WithNegativeTTL
 
-设置负缓存 TTL（防穿透）。
+设置负缓存有效期。正值用于缓存未找到的结果，零和负值均关闭负缓存写入。稳定键需要业务绝对截止时使用 `GetOrLoadUntil(ctx, key, expires, dest, loader)`，加载完成后不会把截止时间顺延。
 
 ```go
 // NotFound 也会缓存 60 秒

@@ -2,6 +2,7 @@ package redis
 
 import (
 	"context"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -38,6 +39,22 @@ func (c *StableCache) GetOrLoad(
 	dest any,
 	loader func(ctx context.Context) (any, error),
 ) error {
+	return c.getOrLoad(ctx, key, ttl, time.Time{}, dest, loader)
+}
+
+// GetOrLoadUntil 使用绝对截止时间，取数耗时和调用方取消不会延长缓存寿命。
+func (c *StableCache) GetOrLoadUntil(ctx context.Context, key string, expires time.Time, dest any, loader func(context.Context) (any, error)) error {
+	if !expires.After(time.Now()) {
+		return context.DeadlineExceeded
+	}
+	err := c.getOrLoad(ctx, key, 0, expires, dest, loader)
+	if err == nil && !expires.After(time.Now()) {
+		return context.DeadlineExceeded
+	}
+	return err
+}
+
+func (c *StableCache) getOrLoad(ctx context.Context, key string, ttl time.Duration, expires time.Time, dest any, loader func(context.Context) (any, error)) error {
 	if err := c.validateCall(ctx); err != nil {
 		return err
 	}
@@ -85,7 +102,9 @@ func (c *StableCache) GetOrLoad(
 		redisFallback = true
 	}
 
-	resultChannel := c.sf.DoChan(fullKey, func() (any, error) {
+	// 写入或失效后的请求不得共享原代次的在途结果，Redis 中的业务键保持不变。
+	flightKey := strconv.FormatUint(generation, 10) + ":" + fullKey
+	resultChannel := c.sf.DoChan(flightKey, func() (any, error) {
 		sharedCtx, sharedCancel := context.WithTimeout(context.WithoutCancel(ctx), defaultLoaderTimeout)
 		defer sharedCancel()
 
@@ -103,8 +122,8 @@ func (c *StableCache) GetOrLoad(
 
 		value, loadErr := loader(sharedCtx)
 		if loadErr != nil {
-			if !redisFallback && c.isNotFound(loadErr) {
-				if writeErr := c.setIfCurrent(sharedCtx, fullKey, packNotFound(), c.opts.NegativeTTL, generation); writeErr != nil {
+			if !redisFallback && c.opts.NegativeTTL > 0 && c.isNotFound(loadErr) {
+				if writeErr := c.setIfCurrent(sharedCtx, fullKey, packNotFound(), c.opts.NegativeTTL, expires, generation); writeErr != nil {
 					c.onError(sharedCtx, "stable_set_negative", fullKey, writeErr)
 				}
 			}
@@ -120,7 +139,7 @@ func (c *StableCache) GetOrLoad(
 		}
 		packed := packFound(raw)
 		if !redisFallback {
-			if writeErr := c.setIfCurrent(sharedCtx, fullKey, packed, jitterTTL(ttl, c.opts.Jitter), generation); writeErr != nil {
+			if writeErr := c.setIfCurrent(sharedCtx, fullKey, packed, jitterTTL(ttl, c.opts.Jitter), expires, generation); writeErr != nil {
 				// 缓存写失败不应覆盖已经成功的数据源读取。
 				c.onError(sharedCtx, "stable_set", fullKey, writeErr)
 			}
@@ -206,7 +225,7 @@ func (c *StableCache) Set(ctx context.Context, key string, value any, ttl time.D
 	return err
 }
 
-func (c *StableCache) setIfCurrent(ctx context.Context, key string, data []byte, ttl time.Duration, generation uint64) error {
+func (c *StableCache) setIfCurrent(ctx context.Context, key string, data []byte, ttl time.Duration, expires time.Time, generation uint64) error {
 	c.mutationMu.RLock()
 	defer c.mutationMu.RUnlock()
 	if c.generation.Load() != generation {
@@ -214,6 +233,16 @@ func (c *StableCache) setIfCurrent(ctx context.Context, key string, data []byte,
 	}
 	writeCtx, cancel := withTimeout(context.WithoutCancel(ctx), c.opts.WriteTimeout)
 	defer cancel()
+	if !expires.IsZero() {
+		now := time.Now()
+		if !now.Before(expires) {
+			return nil
+		}
+		if ttl > 0 && now.Add(ttl).Before(expires) {
+			expires = now.Add(ttl)
+		}
+		return c.client.SetArgs(writeCtx, key, data, redis.SetArgs{ExpireAt: expires}).Err()
+	}
 	return c.client.Set(writeCtx, key, data, ttl).Err()
 }
 

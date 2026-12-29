@@ -189,7 +189,7 @@ func WithJitter(j float64) Option {
 	return func(o *Options) { o.Jitter = j }
 }
 
-// WithNegativeTTL 设置负缓存的 TTL。
+// WithNegativeTTL 设置负缓存的有效期。非正值不写负缓存，防止零过期时间留下永久缺失记录。
 func WithNegativeTTL(ttl time.Duration) Option {
 	return func(o *Options) { o.NegativeTTL = ttl }
 }

@@ -28,6 +28,30 @@ func setupRedis(t *testing.T) (*miniredis.Miniredis, redis.UniversalClient) {
 	return mr, client
 }
 
+func TestStableCacheNegativeDisabledAndDeadline(t *testing.T) {
+	mr, client := setupRedis(t)
+	defer mr.Close()
+	defer client.Close()
+	c := NewStableCache(client, WithNegativeTTL(0), WithJitter(0))
+	var got string
+	end := time.Now().Add(time.Minute)
+	err := c.GetOrLoadUntil(t.Context(), "catalog", end, &got, func(context.Context) (any, error) { return nil, ErrNotFound })
+	if !errors.Is(err, ErrNotFound) || len(mr.Keys()) != 0 {
+		t.Fatal("关闭负缓存后仍写入了缺失记录")
+	}
+	err = c.GetOrLoadUntil(t.Context(), "catalog", end, &got, func(context.Context) (any, error) { return "可用", nil })
+	if err != nil || got != "可用" || len(mr.Keys()) != 1 {
+		t.Fatalf("未重新加载 %v", err)
+	}
+	if ttl := mr.TTL(mr.Keys()[0]); ttl <= 0 || ttl > time.Minute {
+		t.Fatalf("没有按截止时间回填 %v", ttl)
+	}
+	err = c.GetOrLoadUntil(t.Context(), "late", time.Now().Add(-time.Second), &got, func(context.Context) (any, error) { t.Fatal("过期后仍加载"); return nil, nil })
+	if !errors.Is(err, context.DeadlineExceeded) || len(mr.Keys()) != 1 {
+		t.Fatal("失效条目仍被写入")
+	}
+}
+
 func TestStableCache_GetOrLoad_Basic(t *testing.T) {
 	mr, client := setupRedis(t)
 	defer mr.Close()
