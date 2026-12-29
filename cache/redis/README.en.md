@@ -16,6 +16,7 @@ Redis-based distributed cache providing two caching strategies: **StableCache** 
 - **Async Write**: Cache writes do not block the main flow
 - **Timeout Control**: Configurable read/write timeouts
 - **Error Fallback**: Automatically falls back to DB on Redis error
+- **Fixed-Window Counting**: Uses Redis server time and absolute millisecond boundaries with controlled restore and atomic consumption
 
 The caller owns the connection. In production, open and probe it with `infra/redisconn.Factory.Open` during readiness, then inject the returned `redis.UniversalClient` into the cache. The current security policy accepts either no static authentication or a username/password pair; password-only configuration is intentionally rejected.
 
@@ -369,6 +370,91 @@ func (c *UnstableCache) GetVersion() int64
 version := cache.GetVersion()
 fmt.Printf("Current version: %d\n", version)
 ```
+
+### FixedWindow
+
+Provides fixed-window quota counting across distributed instances. `FixedWindow` uses Redis server-side `TIME` to evaluate absolute millisecond boundaries without relying on the caller's local clock.
+
+```go
+type FixedWindow struct {
+    Key, Marker, Epoch string
+    Start, End         time.Time
+    Maximum            uint64
+}
+```
+
+**Fields**:
+- `Key`: Hash key for the window counter
+- `Marker`: Optional marker key used to prevent automatic reconstruction of the same window; must differ from `Key`
+- `Epoch`: Caller-defined window epoch identifier
+- `Start`, `End`: Absolute millisecond boundaries of the window; requires `Start < End`
+- `Maximum`: Maximum consumptions in the window, from `1` to `2^53-1`
+
+`Read` returns `WindowState{Allowed, Used, RetryAt}`: `Allowed` indicates whether the request is permitted, `Used` is the count after reading or consuming, and `RetryAt` is the window end time.
+
+#### Restore
+
+Initializes a window from a host-approved watermark without overwriting existing counts or the deadline.
+
+```go
+func (w FixedWindow) Restore(
+    ctx context.Context,
+    client redis.Scripter,
+    used uint64,
+    basisRef string,
+    automatic bool,
+) error
+```
+
+**Notes**:
+- Only initializes a missing window within `[Start, End)`
+- `used` must not exceed `Maximum`; `basisRef` must be non-empty
+- When `automatic` is true, an existing `Marker` rejects automatic reconstruction
+- An existing window returns `ErrWindowConflict`; invalid configuration, boundaries, marker, or watermark returns `ErrWindowContinuity`; Redis execution failures return `ErrWindowUnknown`
+
+#### Read
+
+Validates epoch, limit, and deadline in one atomic script, then reads or consumes once according to `consume`.
+
+```go
+func (w FixedWindow) Read(
+    ctx context.Context,
+    client redis.Scripter,
+    consume bool,
+) (WindowState, error)
+```
+
+**Notes**:
+- When `consume` is true and capacity remains, consumes once; at the limit it returns `Allowed=false`
+- Epoch mismatch, expired window, or invalid arguments return `ErrWindowContinuity`
+- A limit or deadline mismatch with the stored window returns `ErrWindowConflict`
+- Redis execution failures return `ErrWindowUnknown`
+
+**Example**:
+
+```go
+window := redis.FixedWindow{
+    Key:     "quota:user:123",
+    Marker:  "quota:user:123:marker",
+    Epoch:   "2026-12-30T12:00",
+    Start:   start,
+    End:     end,
+    Maximum: 100,
+}
+
+if err := window.Restore(ctx, rdb, used, "ledger:123", true); err != nil {
+    return err
+}
+state, err := window.Read(ctx, rdb, true)
+if err != nil {
+    return err
+}
+if !state.Allowed {
+    // The quota is exhausted; RetryAt is the window end time.
+}
+```
+
+> Counting clients for `FixedWindow` must disable automatic command retries. `ErrWindowUnknown` means the server may or may not have consumed the quota; callers must not replay the consumption and should verify the result against the authoritative ledger first.
 
 ## Configuration Options
 
@@ -728,6 +814,7 @@ cache := redis.NewStableCache(rdb,
 4. **Cluster mode limitation**: Pattern delete iterates over all master nodes
 5. **Async writes**: Cache writes are async, may have brief delay
 6. **Timeout fallback**: Redis timeout automatically falls back to DB to ensure availability
+7. **FixedWindow retry constraint**: Counting clients must disable automatic retries; never replay a consumption after `ErrWindowUnknown`
 
 ## StableCache vs UnstableCache
 
@@ -777,6 +864,9 @@ See the `examples/cache/redis/` directory.
 | `ErrInvalidDest` | Dest is not a valid pointer | Pass a non-nil pointer |
 | `ErrInvalidLoader` | Loader is nil | Check loader parameter |
 | `ErrCorrupt` | Cache data corrupted | Delete cache and retry |
+| `ErrWindowConflict` | Stored window conflicts with the requested configuration or limit | Verify window parameters and stored state |
+| `ErrWindowContinuity` | Window missing, epoch mismatch, expired, or invalid arguments | Verify boundaries and epoch; restore only from an approved watermark |
+| `ErrWindowUnknown` | Fixed-window script failed; consumption result is unknown | Do not replay consumption; verify against the authoritative ledger first |
 
 ## Performance Optimization
 

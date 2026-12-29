@@ -22,13 +22,13 @@
 
 ## 快速开始
 
-安装 Toolkit v0.3.9 需要 Go 1.27.5 或更高版本。
+安装 Toolkit v0.3.10 需要 Go 1.27.5 或更高版本。
 
 ```bash
-go get github.com/hexagon-codes/toolkit@v0.3.9
+go get github.com/hexagon-codes/toolkit@v0.3.10
 ```
 
-该安装命令在 `v0.3.9` tag 发布后可用。
+该安装命令在 `v0.3.10` tag 发布后可用。
 
 ### 类型转换
 
@@ -1360,7 +1360,7 @@ filesystem、network、process-containment 和 output 隔离，不声称提供 M
 
 ## 近期更新
 
-v0.3.9 为稳定 Redis 缓存新增 `GetOrLoadUntil`，支持绝对过期时间。本版也修复了负缓存关闭时仍写入、缓存失效后复用旧回源结果，以及单槽队列覆盖未出队值的问题。详见 [CHANGELOG](CHANGELOG.md)。
+v0.3.10 为 Redis 增加 `FixedWindow`，基于服务端时间和绝对毫秒边界维护固定窗口计数，支持受控恢复、原子读取/扣减及代次与配置冲突检测。详见 [CHANGELOG](CHANGELOG.md)。
 
 此前版本提供的接口：
 

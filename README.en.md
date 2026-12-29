@@ -22,13 +22,13 @@ A production-grade Go general-purpose toolkit with domain-driven design principl
 
 ## Quick Start
 
-Toolkit v0.3.9 requires Go 1.27.5 or later.
+Toolkit v0.3.10 requires Go 1.27.5 or later.
 
 ```bash
-go get github.com/hexagon-codes/toolkit@v0.3.9
+go get github.com/hexagon-codes/toolkit@v0.3.10
 ```
 
-This command is available after the `v0.3.9` tag is published.
+This command is available after the `v0.3.10` tag is published.
 
 ### Type Conversion
 
@@ -1376,7 +1376,7 @@ proof is unavailable, the backend must reject before any payload side effect.
 
 ## Recent Changes
 
-v0.3.9 adds `GetOrLoadUntil` for absolute expiration in the stable Redis cache. It also fixes writes when negative caching is disabled, stale load results after cache invalidation, and overwrites in single-slot queues. See the [changelog](CHANGELOG.md) for details.
+v0.3.10 adds `FixedWindow` for Redis, maintaining fixed-window counters with server time and absolute millisecond boundaries, including controlled restore, atomic read/consume, and epoch/configuration conflict detection. See the [changelog](CHANGELOG.md) for details.
 
 APIs from earlier versions:
 

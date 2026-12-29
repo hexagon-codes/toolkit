@@ -2,6 +2,12 @@
 
 本文件记录 toolkit 的用户可见变更，遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本遵循 [SemVer](https://semver.org/lang/zh-CN/)。
 
+## [0.3.10] - 2026-12-30
+
+### Added
+
+- `cache/redis.FixedWindow`：基于 Redis 服务端 `TIME` 和绝对毫秒边界维护固定窗口计数。`Restore` 仅凭宿主核准的水位初始化窗口，不覆盖存量计数与截止时间；`Read` 在同一个原子操作内校验代次、上限与边界，并按 `consume` 读取或扣减一次。计数客户端必须禁用命令自动重试；`ErrWindowUnknown` 表示结果未知，调用方不得重放扣减。
+
 ## [0.3.9] - 2026-12-30
 
 ### Changed

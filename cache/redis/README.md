@@ -16,6 +16,7 @@ Redis 分布式缓存，提供 **StableCache**（稳定 key）和 **UnstableCach
 - **异步写入**：缓存写入不阻塞主流程
 - **超时控制**：支持读写超时配置
 - **错误降级**：Redis 错误时自动降级到 DB
+- **固定窗口计数**：基于 Redis 服务端时间和绝对毫秒边界，支持受控恢复与原子扣减
 
 连接由调用方负责。生产环境建议统一使用 `infra/redisconn.Factory.Open` 在 readiness 阶段校验拓扑、TLS 与 ACL，再把返回的 `redis.UniversalClient` 注入缓存。当前安全策略只接受“无认证”或“用户名 + 密码”两种静态配置；password-only 会被主动拒绝。
 
@@ -369,6 +370,91 @@ func (c *UnstableCache) GetVersion() int64
 version := cache.GetVersion()
 fmt.Printf("当前版本: %d\n", version)
 ```
+
+### FixedWindow
+
+用于分布式固定窗口配额计数。`FixedWindow` 在 Redis 内使用服务端 `TIME` 判断绝对毫秒边界，不依赖调用方本地时钟。
+
+```go
+type FixedWindow struct {
+    Key, Marker, Epoch string
+    Start, End         time.Time
+    Maximum            uint64
+}
+```
+
+**字段**：
+- `Key`：窗口计数哈希键
+- `Marker`：可选的标记键，用于阻止同一窗口被自动重建；不能与 `Key` 相同
+- `Epoch`：调用方定义的窗口代次标识
+- `Start`、`End`：窗口的绝对毫秒边界，要求 `Start < End`
+- `Maximum`：窗口最大扣减次数，范围为 `1` 到 `2^53-1`
+
+`Read` 返回 `WindowState{Allowed, Used, RetryAt}`：`Allowed` 表示当前请求是否被允许，`Used` 是读取或扣减后的已用次数，`RetryAt` 是窗口结束时间。
+
+#### Restore
+
+仅凭宿主已核准的水位初始化窗口，不覆盖存量计数与截止时间。
+
+```go
+func (w FixedWindow) Restore(
+    ctx context.Context,
+    client redis.Scripter,
+    used uint64,
+    basisRef string,
+    automatic bool,
+) error
+```
+
+**说明**：
+- 只允许在 `[Start, End)` 内初始化不存在的窗口
+- `used` 不能超过 `Maximum`，`basisRef` 必须非空
+- `automatic` 为真时，若 `Marker` 已存在则拒绝自动重建
+- 窗口已存在返回 `ErrWindowConflict`；配置、边界、标记或水位不满足返回 `ErrWindowContinuity`；Redis 执行失败返回 `ErrWindowUnknown`
+
+#### Read
+
+在同一个原子脚本内校验代次、上限与截止时间，并按 `consume` 读取或扣减一次。
+
+```go
+func (w FixedWindow) Read(
+    ctx context.Context,
+    client redis.Scripter,
+    consume bool,
+) (WindowState, error)
+```
+
+**说明**：
+- `consume` 为真且仍有余额时扣减一次；已到达上限时返回 `Allowed=false`
+- 代次不匹配、窗口已结束或参数无效返回 `ErrWindowContinuity`
+- 上限或截止时间与存量窗口不一致返回 `ErrWindowConflict`
+- Redis 执行失败返回 `ErrWindowUnknown`
+
+**示例**：
+
+```go
+window := redis.FixedWindow{
+    Key:     "quota:user:123",
+    Marker:  "quota:user:123:marker",
+    Epoch:   "2026-12-30T12:00",
+    Start:   start,
+    End:     end,
+    Maximum: 100,
+}
+
+if err := window.Restore(ctx, rdb, used, "ledger:123", true); err != nil {
+    return err
+}
+state, err := window.Read(ctx, rdb, true)
+if err != nil {
+    return err
+}
+if !state.Allowed {
+    // 已达到配额上限，RetryAt 为窗口结束时间
+}
+```
+
+> `FixedWindow` 的计数客户端必须禁用命令自动重试。返回 `ErrWindowUnknown` 时服务端是否完成扣减未知，调用方不得重放扣减，应先从权威账本核实结果。
 
 ## 配置选项
 
@@ -728,6 +814,7 @@ cache := redis.NewStableCache(rdb,
 4. **集群模式限制**：Pattern 删除需要遍历所有 master 节点
 5. **异步写入**：缓存写入是异步的，可能有短暂延迟
 6. **超时降级**：Redis 超时会自动降级到 DB，确保可用性
+7. **FixedWindow 重试约束**：计数客户端必须禁用自动重试；`ErrWindowUnknown` 时不得直接重放扣减
 
 ## StableCache vs UnstableCache
 
@@ -777,6 +864,9 @@ cache.Del(ctx, "user:123")
 | `ErrInvalidDest` | dest 不是有效指针 | 传入非 nil 指针 |
 | `ErrInvalidLoader` | loader 为 nil | 检查 loader 参数 |
 | `ErrCorrupt` | 缓存数据损坏 | 删除缓存重试 |
+| `ErrWindowConflict` | 存量窗口与请求的配置或上限不一致 | 核对窗口参数与存量状态 |
+| `ErrWindowContinuity` | 窗口缺失、代次不匹配、已结束或参数无效 | 核对窗口边界与代次，必要时按核准水位恢复 |
+| `ErrWindowUnknown` | 固定窗口脚本执行失败，扣减结果未知 | 禁止重放扣减，先从权威账本核实 |
 
 ## 性能优化
 
