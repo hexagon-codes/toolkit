@@ -37,7 +37,7 @@ var (
 )
 
 func (w FixedWindow) valid() bool {
-	return w.Key != "" && w.Epoch != "" && w.Key != w.Marker && w.Maximum > 0 && w.Maximum <= 1<<53-1 && w.Start.UnixMilli() < w.End.UnixMilli()
+	return w.Key != "" && w.Epoch != "" && w.Key != w.Marker && w.Maximum > 0 && w.Maximum < 1<<53 && w.Start.UnixMilli() < w.End.UnixMilli()
 }
 
 var restoreFixedWindow = redis.NewScript(`
