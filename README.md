@@ -22,13 +22,13 @@
 
 ## 快速开始
 
-本地交付目标 v0.3.7 要求 Go 1.26.10 或更高版本。
+安装 Toolkit v0.3.9 需要 Go 1.26.10 或更高版本。
 
 ```bash
-go get github.com/hexagon-codes/toolkit@v0.3.7
+go get github.com/hexagon-codes/toolkit@v0.3.9
 ```
 
-上述命令是目标版本的配套安装命令，须在 `v0.3.7` tag 发布且公共代理解析核验完成后使用。本次本地交付没有创建或推送 tag；独立 module proxy 候选验证不等于公共版本已发布。
+该安装命令在 `v0.3.9` tag 发布后可用。
 
 ### 类型转换
 
@@ -1360,7 +1360,10 @@ filesystem、network、process-containment 和 output 隔离，不声称提供 M
 
 ## 近期更新
 
-> 以下接口位于当前工作区，交付目标为 `v0.3.7`；实际可用性以最终发布的源码为准：
+v0.3.9 为稳定 Redis 缓存新增 `GetOrLoadUntil`，支持绝对过期时间。本版也修复了负缓存关闭时仍写入、缓存失效后复用旧回源结果，以及单槽队列覆盖未出队值的问题。详见 [CHANGELOG](CHANGELOG.md)。
+
+此前版本提供的接口：
+
 > - `blobstore.Store.SaveStreamAllowEmpty` 允许保存实际存在的零字节文件；`SaveStream` 仍拒绝空内容。该方法不属于 `Blobstore` 接口。
 > - `httpx.NewReplayGuardTransport` 包装标准 HTTP/1.1 和 TLS HTTP/2 传输以阻止内部重放；重定向和应用层重试仍由调用方控制，自定义 HTTP/2 和明文 HTTP/2 不受支持；标准库自动安装的 bundled HTTP/2 及 `ForceAttemptHTTP2`/`Protocols` 配置可用，旧版 `http2.ConfigureTransport` 若安装 `TLSNextProto` handler 会被拒绝。
 > - `hostprocess.Run` 管理宿主进程生命周期，不提供沙箱隔离。调用方提供并管理标准流文件；取消时终止本次进程组或 Job。

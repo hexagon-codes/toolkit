@@ -22,13 +22,13 @@ A production-grade Go general-purpose toolkit with domain-driven design principl
 
 ## Quick Start
 
-The local delivery target v0.3.7 requires Go 1.26.10 or later.
+Toolkit v0.3.9 requires Go 1.26.10 or later.
 
 ```bash
-go get github.com/hexagon-codes/toolkit@v0.3.7
+go get github.com/hexagon-codes/toolkit@v0.3.9
 ```
 
-This command is for the target release and requires a published `v0.3.7` tag and verified public module availability. This local delivery does not create or push a tag; validation through an isolated local module proxy does not prove public publication.
+This command is available after the `v0.3.9` tag is published.
 
 ### Type Conversion
 
@@ -1376,7 +1376,10 @@ proof is unavailable, the backend must reject before any payload side effect.
 
 ## Recent Changes
 
-> The following APIs are present in the current working tree, whose delivery target is `v0.3.7`. Their availability depends on the final published source:
+v0.3.9 adds `GetOrLoadUntil` for absolute expiration in the stable Redis cache. It also fixes writes when negative caching is disabled, stale load results after cache invalidation, and overwrites in single-slot queues. See the [changelog](CHANGELOG.md) for details.
+
+APIs from earlier versions:
+
 > - `blobstore.Store.SaveStreamAllowEmpty` permits an actual zero-byte file; `SaveStream` still rejects empty content. This method is not part of the `Blobstore` interface.
 > - `httpx.NewReplayGuardTransport` wraps standard HTTP/1.1 and TLS HTTP/2 transports to block internal replay. Redirects and application retries remain the caller's responsibility; custom HTTP/2 handlers and cleartext HTTP/2 are unsupported. The standard library's bundled HTTP/2 and `ForceAttemptHTTP2`/`Protocols` configurations are supported; older `http2.ConfigureTransport` versions that install `TLSNextProto` handlers are rejected.
 > - `hostprocess.Run` manages a host process lifecycle; it does not provide sandbox isolation. Callers provide and manage the standard stream files; cancellation terminates the process group or Job.

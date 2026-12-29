@@ -409,7 +409,7 @@ cache := redis.NewStableCache(rdb, redis.WithJitter(0))
 
 ### WithNegativeTTL
 
-Sets negative cache TTL (prevents cache penetration).
+Sets how long to cache a not-found result. Zero and negative values disable negative cache writes. For an absolute expiration time in `StableCache`, use `GetOrLoadUntil(ctx, key, expires, dest, loader)`. Time spent loading does not extend the expiration time.
 
 ```go
 // NotFound results are cached for 60 seconds
