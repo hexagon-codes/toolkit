@@ -4,6 +4,11 @@
 
 ## [0.3.9] - 2026-12-29
 
+### Changed
+
+- **BREAKING（构建工具链）** 最低 Go 版本从 1.26.10 升至 1.27.5，根模块和示例模块同步。使用旧工具链的调用方须升级 Go 后再使用本版本。
+- 间接依赖 `github.com/pierrec/lz4/v4` 从已撤回的 v4.1.25 升至 v4.1.30。
+
 ### Added
 
 - `cache/redis.StableCache.GetOrLoadUntil` 支持绝对过期时间。回源耗时不会顺延缓存截止时间，截止时间已过时返回 `context.DeadlineExceeded`。

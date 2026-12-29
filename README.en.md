@@ -4,7 +4,7 @@
 
 A production-grade Go general-purpose toolkit with domain-driven design principles.
 
-[![Go Version](https://img.shields.io/badge/Go-%3E%3D%201.26.10-blue)](https://go.dev/)
+[![Go Version](https://img.shields.io/badge/Go-%3E%3D%201.27.5-blue)](https://go.dev/)
 
 ## Features
 
@@ -22,7 +22,7 @@ A production-grade Go general-purpose toolkit with domain-driven design principl
 
 ## Quick Start
 
-Toolkit v0.3.9 requires Go 1.26.10 or later.
+Toolkit v0.3.9 requires Go 1.27.5 or later.
 
 ```bash
 go get github.com/hexagon-codes/toolkit@v0.3.9

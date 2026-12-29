@@ -4,7 +4,7 @@
 
 一个生产级 Go 通用工具包，采用领域驱动设计理念。
 
-[![Go Version](https://img.shields.io/badge/Go-%3E%3D%201.26.10-blue)](https://go.dev/)
+[![Go Version](https://img.shields.io/badge/Go-%3E%3D%201.27.5-blue)](https://go.dev/)
 
 ## 特性
 
@@ -22,7 +22,7 @@
 
 ## 快速开始
 
-安装 Toolkit v0.3.9 需要 Go 1.26.10 或更高版本。
+安装 Toolkit v0.3.9 需要 Go 1.27.5 或更高版本。
 
 ```bash
 go get github.com/hexagon-codes/toolkit@v0.3.9
