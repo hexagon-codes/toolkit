@@ -58,9 +58,9 @@ func NewLockFreeQueue[T any](capacity int) *LockFreeQueue[T] {
 		capacity: cap64,
 	}
 
-	// Initialize sequence numbers
+	// 偶数标记可写位置，奇数标记已发布的值。单槽队列的两种状态也必须不同。
 	for i := uint64(0); i < cap64; i++ {
-		q.buffer[i].sequence.Store(i)
+		q.buffer[i].sequence.Store(i << 1)
 	}
 
 	return q
@@ -76,7 +76,7 @@ func (q *LockFreeQueue[T]) Enqueue(item T) bool {
 		pos = q.tail.Load()
 		node = &q.buffer[pos&q.mask]
 		seq := node.sequence.Load()
-		diff := int64(seq) - int64(pos)
+		diff := int64(seq - (pos << 1))
 
 		if diff == 0 {
 			// Slot is available for writing
@@ -93,7 +93,7 @@ func (q *LockFreeQueue[T]) Enqueue(item T) bool {
 
 	// Write the value and update sequence
 	node.value = item
-	node.sequence.Store(pos + 1)
+	node.sequence.Store(pos<<1 | 1)
 	return true
 }
 
@@ -108,7 +108,7 @@ func (q *LockFreeQueue[T]) Dequeue() (T, bool) {
 		pos = q.head.Load()
 		node = &q.buffer[pos&q.mask]
 		seq := node.sequence.Load()
-		diff := int64(seq) - int64(pos+1)
+		diff := int64(seq - (pos<<1 | 1))
 
 		if diff == 0 {
 			// Slot has data ready to read
@@ -127,7 +127,7 @@ func (q *LockFreeQueue[T]) Dequeue() (T, bool) {
 	item := node.value
 	var zeroVal T
 	node.value = zeroVal // Clear reference for GC
-	node.sequence.Store(pos + q.capacity)
+	node.sequence.Store((pos + q.capacity) << 1)
 	return item, true
 }
 
