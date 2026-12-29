@@ -34,7 +34,9 @@ func TestStableCacheNegativeDisabledAndDeadline(t *testing.T) {
 	defer client.Close()
 	c := NewStableCache(client, WithNegativeTTL(0), WithJitter(0))
 	var got string
-	end := time.Now().Add(time.Minute)
+	now := time.Now().Truncate(time.Second)
+	mr.SetTime(now)
+	end := now.Add(59*time.Second + 875*time.Millisecond)
 	err := c.GetOrLoadUntil(t.Context(), "catalog", end, &got, func(context.Context) (any, error) { return nil, ErrNotFound })
 	if !errors.Is(err, ErrNotFound) || len(mr.Keys()) != 0 {
 		t.Fatal("关闭负缓存后仍写入了缺失记录")
@@ -43,7 +45,7 @@ func TestStableCacheNegativeDisabledAndDeadline(t *testing.T) {
 	if err != nil || got != "可用" || len(mr.Keys()) != 1 {
 		t.Fatalf("未重新加载 %v", err)
 	}
-	if ttl := mr.TTL(mr.Keys()[0]); ttl <= 0 || ttl > time.Minute {
+	if ttl := mr.TTL(mr.Keys()[0]); ttl != end.Sub(now) {
 		t.Fatalf("没有按截止时间回填 %v", ttl)
 	}
 	err = c.GetOrLoadUntil(t.Context(), "late", time.Now().Add(-time.Second), &got, func(context.Context) (any, error) { t.Fatal("过期后仍加载"); return nil, nil })
@@ -482,6 +484,93 @@ func TestStableCacheDoesNotJoinInvalidatedLoad(t *testing.T) {
 			var stored string
 			if err = c.GetOrLoadUntil(ctx, "key", expires, &stored, func(context.Context) (any, error) { return "未回填", nil }); err != nil || stored != got {
 				t.Fatal("旧加载覆盖了新值", stored, err)
+			}
+		})
+	}
+}
+
+// 命令已进入写锁但尚未在 Redis 可见，此时缓存未命中的回源仍属于旧代次。
+type mutationWindowHook struct {
+	command          string
+	entered, release chan struct{}
+}
+
+func (h *mutationWindowHook) DialHook(next redis.DialHook) redis.DialHook { return next }
+func (h *mutationWindowHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return next
+}
+func (h *mutationWindowHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return func(ctx context.Context, cmd redis.Cmder) error {
+		if cmd.Name() == h.command {
+			select {
+			case <-h.entered:
+			default:
+				close(h.entered)
+			}
+			select {
+			case <-h.release:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		return next(ctx, cmd)
+	}
+}
+
+func TestStableCacheLoadDuringMutation(t *testing.T) {
+	for _, op := range []string{"set", "del"} {
+		t.Run(op, func(t *testing.T) {
+			mr, client := setupRedis(t)
+			defer mr.Close()
+			defer client.Close()
+			h := &mutationWindowHook{command: op, entered: make(chan struct{}), release: make(chan struct{})}
+			client.AddHook(h)
+			c := NewStableCache(client, WithRedisTimeout(time.Second, 3*time.Second))
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			changed, loaded := make(chan error, 1), make(chan error, 1)
+			go func() {
+				if op == "set" {
+					changed <- c.Set(ctx, "item", "新值", time.Minute)
+				} else {
+					changed <- c.Del(ctx, "item")
+				}
+			}()
+			select {
+			case <-h.entered:
+			case e := <-changed:
+				t.Fatal("写操作未进入预期窗口", e)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			entered, release := make(chan struct{}), make(chan struct{})
+			go func() {
+				var dest string
+				loaded <- c.GetOrLoadUntil(ctx, "item", time.Now().Add(time.Minute), &dest, func(context.Context) (any, error) {
+					close(entered)
+					select {
+					case <-release:
+						return "旧值", nil
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					}
+				})
+			}()
+			select {
+			case <-entered:
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			close(h.release)
+			e := <-changed
+			close(release)
+			if err := <-loaded; err != nil || e != nil {
+				t.Fatal(err, e)
+			}
+			var after string
+			e = c.GetOrLoad(ctx, "item", time.Minute, &after, func(context.Context) (any, error) { return "重新加载", nil })
+			if e != nil || op == "set" && after != "新值" || op == "del" && after != "重新加载" {
+				t.Fatal("操作完成后读到旧值", after, e)
 			}
 		})
 	}

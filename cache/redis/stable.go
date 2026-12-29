@@ -187,8 +187,9 @@ func (c *StableCache) Del(ctx context.Context, keys ...string) error {
 	writeCtx, cancel := withTimeout(ctx, c.opts.WriteTimeout)
 	defer cancel()
 	c.mutationMu.Lock()
-	c.generation.Add(1)
 	err := c.client.Del(writeCtx, fullKeys...).Err()
+	// 在写锁内完成命令后再发布新代次，命令执行期间启动的旧加载同样禁止回填。
+	c.generation.Add(1)
 	c.mutationMu.Unlock()
 	if err != nil {
 		c.onError(ctx, "stable_del", fullKeys[0], err)
@@ -216,8 +217,9 @@ func (c *StableCache) Set(ctx context.Context, key string, value any, ttl time.D
 	defer cancel()
 
 	c.mutationMu.Lock()
-	c.generation.Add(1)
 	err = c.client.Set(writeCtx, fullKey, packFound(raw), jitterTTL(ttl, c.opts.Jitter)).Err()
+	// 与删除保持相同的发布顺序，防止在途旧值覆盖主动写入。
+	c.generation.Add(1)
 	c.mutationMu.Unlock()
 	if err != nil {
 		c.onError(ctx, "stable_set_sync", fullKey, err)
@@ -241,7 +243,8 @@ func (c *StableCache) setIfCurrent(ctx context.Context, key string, data []byte,
 		if ttl > 0 && now.Add(ttl).Before(expires) {
 			expires = now.Add(ttl)
 		}
-		return c.client.SetArgs(writeCtx, key, data, redis.SetArgs{ExpireAt: expires}).Err()
+		// SetArgs.ExpireAt 使用整秒 EXAT。保持一次原子写入，保留绝对截止时间的毫秒部分。
+		return c.client.Do(writeCtx, "SET", key, data, "PXAT", expires.UnixMilli()).Err()
 	}
 	return c.client.Set(writeCtx, key, data, ttl).Err()
 }
