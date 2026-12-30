@@ -185,6 +185,12 @@ err := cache.GetOrLoad(ctx, "user:123", 60*time.Minute, &user,
 )
 ```
 
+#### GetOrLoadUntil
+
+`cache.GetOrLoadUntil(ctx, key, expires, dest, loader)` takes an absolute deadline as a `time.Time`. If the deadline has already passed, the call returns `context.DeadlineExceeded`. Redis `SET PXAT` preserves millisecond precision. Time spent loading does not extend the deadline.
+
+Once `Set` or `Del` completes, a load that started before or during the operation cannot write its old result back to the cache. This guarantee applies within a single `StableCache` instance.
+
 #### Del
 
 Deletes the specified key(s) (precise invalidation).
@@ -409,7 +415,7 @@ cache := redis.NewStableCache(rdb, redis.WithJitter(0))
 
 ### WithNegativeTTL
 
-Sets how long to cache a not-found result. Zero and negative values disable negative cache writes. For an absolute expiration time in `StableCache`, use `GetOrLoadUntil(ctx, key, expires, dest, loader)`. Time spent loading does not extend the expiration time.
+Sets how long to cache a not-found result. Zero and negative values disable negative cache writes. With [GetOrLoadUntil](#getorloaduntil), negative entries also expire no later than the specified deadline.
 
 ```go
 // NotFound results are cached for 60 seconds

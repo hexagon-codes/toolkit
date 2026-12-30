@@ -185,6 +185,12 @@ err := cache.GetOrLoad(ctx, "user:123", 60*time.Minute, &user,
 )
 ```
 
+#### GetOrLoadUntil
+
+`cache.GetOrLoadUntil(ctx, key, expires, dest, loader)` 接受 `time.Time` 类型的绝对截止时间。调用时已过期会直接返回 `context.DeadlineExceeded`。回填使用 Redis `SET PXAT` 保留毫秒精度，回源耗时不会顺延截止时间。
+
+同一 `StableCache` 实例的 `Set` 或 `Del` 完成后，之前和操作期间启动的旧回源不能回填缓存。此保证不跨实例或进程。
+
 #### Del
 
 删除指定 key（精确失效）。
@@ -409,7 +415,7 @@ cache := redis.NewStableCache(rdb, redis.WithJitter(0))
 
 ### WithNegativeTTL
 
-设置负缓存有效期。正值用于缓存未找到的结果，零和负值均关闭负缓存写入。稳定键需要业务绝对截止时使用 `GetOrLoadUntil(ctx, key, expires, dest, loader)`，加载完成后不会把截止时间顺延。
+设置负缓存有效期。正值用于缓存未找到的结果，零和负值均关闭负缓存写入。使用 [GetOrLoadUntil](#getorloaduntil) 时，负缓存也不会超过指定的截止时间。
 
 ```go
 // NotFound 也会缓存 60 秒

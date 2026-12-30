@@ -2,7 +2,7 @@
 
 本文件记录 toolkit 的用户可见变更，遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本遵循 [SemVer](https://semver.org/lang/zh-CN/)。
 
-## [0.3.9] - 2026-12-29
+## [0.3.9] - 2026-12-30
 
 ### Changed
 
@@ -11,11 +11,12 @@
 
 ### Added
 
-- `cache/redis.StableCache.GetOrLoadUntil` 支持绝对过期时间。回源耗时不会顺延缓存截止时间，截止时间已过时返回 `context.DeadlineExceeded`。
+- `cache/redis.StableCache.GetOrLoadUntil` 使用 Redis `SET PXAT` 按毫秒写入绝对过期时间。回源耗时不会顺延缓存截止时间，调用时已过期则返回 `context.DeadlineExceeded`。
 
 ### Fixed
 
-- `cache/redis`：稳定和不稳定缓存均在 `WithNegativeTTL` 为零或负数时停止写入未找到的结果，避免生成永不过期的负缓存。稳定缓存写入或删除后，新请求不再共用旧回源结果。
+- `cache/redis`：稳定和不稳定缓存均在 `WithNegativeTTL` 为零或负数时停止写入未找到的结果，避免生成永不过期的负缓存。
+- `cache/redis`：同一 `StableCache` 实例执行 `Set` 或 `Del` 期间启动的旧回源不会再覆盖新值或恢复已删除的键。写入或删除完成后的新请求也不会共用旧回源结果。
 - `util/poolx`：容量为 1 的无锁队列在满时拒绝再次入队，保留原值，出队后可继续使用。
 - `infra/db/clickhouse`：`WithDebug(true)` 通过驱动的结构化日志接口开启调试输出，默认关闭驱动日志。
 
