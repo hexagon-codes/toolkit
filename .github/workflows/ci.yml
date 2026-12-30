@@ -27,11 +27,15 @@ jobs:
     name: CI workflow lint
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    outputs:
+      quick: ${{ steps.scope.outputs.quick }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Verify checkout credentials are absent
+          fetch-depth: 0
+      - &credentials
+        name: Verify checkout credentials are absent
         shell: bash
         run: |
           set -euo pipefail
@@ -48,18 +52,47 @@ jobs:
               exit 1
             fi
           done
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - &minimum-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
           check-latest: false
+      - name: Select native platforms
+        id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          python3 - <<'PYCODE'
+          import os, re, subprocess
+
+          # 比较整个推送或 PR 合并结果。手动补验、基线缺失、跨平台或未知改动均走全量。
+          base = os.environ["BASE_SHA"]
+          quick = False
+          if base and subprocess.run(["git", "cat-file", "-e", base + "^{commit}"]).returncode == 0:
+              diff = ["git", "diff", "--no-renames", base, "HEAD"]
+              paths = os.fsdecode(subprocess.check_output(diff + ["--name-only", "-z"])).split("\0")[:-1]
+              common = re.compile(
+                  r"(?:lang/\w+|collection/\w+|event|cache/(?:local|multi|redis)|"
+                  r"util/(?:circuit|encoding|hash|idgen|json|lease|pagination|rand|rate|reflectx|retry|slice|validator))"
+                  r"/\w+\.go")
+              native = re.compile(r"_(?:darwin|linux|windows|unix|amd64|arm64|386)(?:_test)?\.go$")
+              quick = bool(paths) and all(p.endswith(".md") or (common.fullmatch(p) and not native.search(p)) for p in paths)
+              if quick:
+                  platform = r"go:build|\+build|GOOS|GOARCH|syscall|x/sys/|import \"C\""
+                  quick = not subprocess.check_output(diff + ["--name-only", "-G", platform, "--", "*.go"])
+          print("Linux checks only" if quick else "Full native and release checks")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print("quick=" + str(quick).lower(), file=output)
+          PYCODE
       - name: Check workflows with actionlint and ShellCheck
         run: bash scripts/check-workflows.sh
       - name: Verify release entry behavior
         run: python3 -B -m unittest discover -s scripts -p 'test_*.py'
       - name: Record verification inputs
+        if: steps.scope.outputs.quick != 'true' && github.event_name != 'pull_request'
         run: python3 scripts/verification-inputs.py "$RUNNER_TEMP/verification-inputs.json"
       - name: Preserve verification inputs
-        if: always()
+        if: steps.scope.outputs.quick != 'true' && github.event_name != 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: verification-inputs-${{ github.run_attempt }}
@@ -67,49 +100,24 @@ jobs:
           retention-days: 90
 
   test:
-    name: Native minimum (${{ matrix.name }})
-    if: github.event_name != 'schedule'
+    name: Native minimum (${{ matrix.os }})
+    needs: workflow-lint
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # ubuntu-24.04 托管运行器目前禁用了 bubblewrap/unshare 所需的命名空间能力，
-          # Linux 沙箱测试固定在已验证可用的镜像上。
-          - name: Linux
-            os: ubuntu-22.04
-          - name: macOS
-            os: macos-15
-          - name: Windows
-            os: windows-2022
+        # Ubuntu 22.04 支持原生沙箱使用的 bubblewrap 和用户命名空间。
+        os: ${{ fromJSON(needs.workflow-lint.outputs.quick == 'true' && '["ubuntu-22.04"]' || '["ubuntu-22.04","macos-15","windows-2022"]') }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Verify checkout credentials are absent
-        shell: bash
-        run: |
-          set -euo pipefail
-          pattern='^(http\..*\.extraheader|credential\..*|core\.askpass|url\..*\.insteadof)$'
-          for scope in --local --global; do
-            if git config "$scope" --name-only --get-regexp "$pattern"; then
-              echo "Git credential configuration must be absent before repository code runs: $scope" >&2
-              exit 1
-            fi
-          done
-          for name in GH_TOKEN GITHUB_TOKEN GIT_ASKPASS SSH_ASKPASS GIT_SSH GIT_SSH_COMMAND GIT_CONFIG_COUNT; do
-            if printenv "$name" >/dev/null 2>&1; then
-              echo "Credential environment must be absent before repository code runs: $name" >&2
-              exit 1
-            fi
-          done
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          # 最低工具链以 go.mod 为唯一来源，补丁升级无需逐个修改工作流。
-          go-version-file: go.mod
-          check-latest: false
-      - name: Normalize checkout line endings (Windows)
+      - *credentials
+      - *minimum-go
+      - &windows-lf
+        name: Normalize checkout line endings (Windows)
         if: runner.os == 'Windows'
         shell: bash
         run: |
@@ -133,9 +141,14 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
+      - name: Run golangci-lint (macOS)
+        if: runner.os == 'macOS'
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with: &lint-options
+          version: v2.14.0          # 支持 Go 1.27.5 的导出数据格式。
+          args: --timeout=5m
       - name: Verify root module metadata
         run: go mod tidy -diff
-      - run: go mod download
       - name: Build
         run: go build -mod=readonly ./...
       - name: Vet
@@ -179,32 +192,31 @@ jobs:
           )
           python3 scripts/verify-go-test-events.py "$RUNNER_TEMP/ordinary-tests.jsonl" \
             github.com/hexagon-codes/toolkit/os/sandbox "${required_tests[@]}"
-      - name: Test (race + coverage)
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          set -euo pipefail
-          go test -json -mod=readonly -race -count=1 -coverprofile=coverage.out ./... | tee "$RUNNER_TEMP/race-tests.jsonl"
-      - name: Test Windows (race)
-        if: runner.os == 'Windows'
+      - name: Test (race)
         shell: bash
         run: |
           set -euo pipefail
           go test -json -mod=readonly -race -count=1 ./... | tee "$RUNNER_TEMP/race-tests.jsonl"
+      - name: Verify examples module metadata
+        shell: bash
+        working-directory: examples
+        run: GOWORK=off go mod tidy -diff
+      - name: Verify examples module
+        shell: bash
+        run: ./scripts/verify-examples.sh
       - name: Verify repository remains clean
         if: always()
         shell: bash
         run: |
           set -euo pipefail
-          git diff --exit-code
-          # Windows 上工作树 LF 会被 git status 误报为 M（平台表示差异，内容已由
-          # git diff 权威校验）；只检查真实变更（untracked/新增/删除）。
-          if git status --porcelain --untracked-files=normal | grep -qv '^ M '; then
-            echo "Go verification generated untracked repository files." >&2
+          git diff --exit-code --
+          git diff --cached --exit-code --
+          if [[ -n "$(git ls-files --others --exclude-standard)" ]]; then
             git status --short
             exit 1
           fi
-      - name: Preserve diagnostics
+      - &diagnostics
+        name: Preserve diagnostics
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -217,15 +229,14 @@ jobs:
 
   windows-sandbox-security:
     name: Native Windows sandbox security
-    if: github.event_name != 'schedule'
+    needs: workflow-lint
+    if: needs.workflow-lint.outputs.quick != 'true'
     # GitHub 托管的 windows-2022 每个任务使用全新管理员 VM；策略仅存在于该任务生命周期内。
     # 运行时仍须证明 AppLocker 模块、AppIDSvc 和本地强制策略均真实可用，禁止按镜像标签推断能力。
     runs-on: windows-2022
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - *checkout
       - name: Verify hosted runner and checkout credentials
         shell: powershell
         run: |
@@ -263,18 +274,9 @@ jobs:
             }
           }
           $global:LASTEXITCODE = 0
-      - name: Normalize checkout line endings (Windows)
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          # Windows runner 全局 autocrlf=true 会把文本文件检出为 CRLF，导致 gofmt/tidy/
-          # 合同测试假失败。关闭 local autocrlf 后由 git 原生重写全部工作树文件为 LF
-          # （checkout-index 不经 MSYS2 文本转换，二进制判定交给 git 自身）。
-          git config core.autocrlf false
-          git checkout-index -f -u -a
-          # 重写工作树后刷新索引 stat 缓存，避免 git status 按旧 stat 误报 M。
-          git update-index --refresh >/dev/null 2>&1 || true
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - *windows-lf
+      - &no-cache-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
           check-latest: false
@@ -354,66 +356,29 @@ jobs:
               throw "Required native Windows sandbox test was skipped: $requiredTest"
             }
           }
-      - name: Preserve diagnostics
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: diagnostics-${{ github.job }}-${{ runner.os }}-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/*.jsonl
-            ${{ runner.temp }}/*probe.log
-            ${{ runner.temp }}/toolkit-integration-*
-          retention-days: 7
+      - *diagnostics
 
   linux-root-sandbox-security:
     name: Native root Linux sandbox security
-    if: github.event_name != 'schedule'
+    needs: workflow-lint
+    if: needs.workflow-lint.outputs.quick != 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Verify checkout credentials are absent
-        shell: bash
-        run: |
-          set -euo pipefail
-          pattern='^(http\..*\.extraheader|credential\..*|core\.askpass|url\..*\.insteadof)$'
-          for scope in --local --global; do
-            if git config "$scope" --name-only --get-regexp "$pattern"; then
-              echo "Git credential configuration must be absent before repository code runs: $scope" >&2
-              exit 1
-            fi
-          done
-          for name in GH_TOKEN GITHUB_TOKEN GIT_ASKPASS SSH_ASKPASS GIT_SSH GIT_SSH_COMMAND GIT_CONFIG_COUNT; do
-            if printenv "$name" >/dev/null 2>&1; then
-              echo "Credential environment must be absent before repository code runs: $name" >&2
-              exit 1
-            fi
-          done
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: go.mod
-          cache: false
+      - *checkout
+      - *credentials
+      - *no-cache-go
       - name: Install native Linux sandbox dependencies
         run: ./scripts/install-bubblewrap-ci.sh
       - name: Verify native root and non-root Linux sandbox
         shell: bash
         run: bash scripts/verify-linux-sandbox-ci.sh
-      - name: Preserve diagnostics
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: diagnostics-${{ github.job }}-${{ runner.os }}-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/*.jsonl
-            ${{ runner.temp }}/*probe.log
-            ${{ runner.temp }}/toolkit-integration-*
-          retention-days: 7
+      - *diagnostics
 
   toolchain-compatibility:
     name: Toolchain compatibility (${{ matrix.name }})
-    if: github.event_name != 'schedule'
+    needs: workflow-lint
+    if: needs.workflow-lint.outputs.quick != 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     strategy:
@@ -428,26 +393,8 @@ jobs:
             go-version: 'stable'
             check-latest: true
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Verify checkout credentials are absent
-        shell: bash
-        run: |
-          set -euo pipefail
-          pattern='^(http\..*\.extraheader|credential\..*|core\.askpass|url\..*\.insteadof)$'
-          for scope in --local --global; do
-            if git config "$scope" --name-only --get-regexp "$pattern"; then
-              echo "Git credential configuration must be absent before repository code runs: $scope" >&2
-              exit 1
-            fi
-          done
-          for name in GH_TOKEN GITHUB_TOKEN GIT_ASKPASS SSH_ASKPASS GIT_SSH GIT_SSH_COMMAND GIT_CONFIG_COUNT; do
-            if printenv "$name" >/dev/null 2>&1; then
-              echo "Credential environment must be absent before repository code runs: $name" >&2
-              exit 1
-            fi
-          done
+      - *checkout
+      - *credentials
       - name: Resolve minimum Go release line
         id: minimum
         shell: bash
@@ -491,203 +438,44 @@ jobs:
         if: steps.toolchain.outputs.verify == 'true'
         run: go test -count=1 ./...
 
-  examples:
-    name: Examples
-    if: github.event_name != 'schedule'
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        os:
-          - ubuntu-24.04
-          - macos-15
-          - windows-2022
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Verify checkout credentials are absent
-        shell: bash
-        run: |
-          set -euo pipefail
-          pattern='^(http\..*\.extraheader|credential\..*|core\.askpass|url\..*\.insteadof)$'
-          for scope in --local --global; do
-            if git config "$scope" --name-only --get-regexp "$pattern"; then
-              echo "Git credential configuration must be absent before repository code runs: $scope" >&2
-              exit 1
-            fi
-          done
-          for name in GH_TOKEN GITHUB_TOKEN GIT_ASKPASS SSH_ASKPASS GIT_SSH GIT_SSH_COMMAND GIT_CONFIG_COUNT; do
-            if printenv "$name" >/dev/null 2>&1; then
-              echo "Credential environment must be absent before repository code runs: $name" >&2
-              exit 1
-            fi
-          done
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: go.mod
-          check-latest: false
-      - name: Normalize checkout line endings (Windows)
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          # Windows runner 全局 autocrlf=true 会把文本文件检出为 CRLF，导致 gofmt/tidy/
-          # 合同测试假失败。关闭 local autocrlf 后由 git 原生重写全部工作树文件为 LF
-          # （checkout-index 不经 MSYS2 文本转换，二进制判定交给 git 自身）。
-          git config core.autocrlf false
-          git checkout-index -f -u -a
-          # 重写工作树后刷新索引 stat 缓存，避免 git status 按旧 stat 误报 M。
-          git update-index --refresh >/dev/null 2>&1 || true
-      - name: Verify examples module metadata
-        shell: bash
-        working-directory: examples
-        run: GOWORK=off go mod tidy -diff
-      - name: Verify examples module
-        shell: bash
-        run: ./scripts/verify-examples.sh
-      - name: Verify repository remains clean
-        if: always()
-        shell: bash
-        run: |
-          set -euo pipefail
-          git diff --exit-code
-          # Windows 上工作树 LF 会被 git status 误报为 M（平台表示差异，内容已由
-          # git diff 权威校验）；只检查真实变更（untracked/新增/删除）。
-          if git status --porcelain --untracked-files=normal | grep -qv '^ M '; then
-            echo "Example verification generated untracked repository files." >&2
-            git status --short
-            exit 1
-          fi
-
   lint:
     name: Lint
-    if: github.event_name != 'schedule'
+    needs: workflow-lint
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        os:
-          - ubuntu-24.04
-          - macos-15
-          - windows-2022
+        os: ${{ fromJSON(needs.workflow-lint.outputs.quick == 'true' && '["ubuntu-24.04"]' || '["ubuntu-24.04","windows-2022"]') }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0  # only-new-issues 需完整历史以计算与基线的差异
-          persist-credentials: false
-      - name: Verify checkout credentials are absent
-        shell: bash
-        run: |
-          set -euo pipefail
-          pattern='^(http\..*\.extraheader|credential\..*|core\.askpass|url\..*\.insteadof)$'
-          for scope in --local --global; do
-            if git config "$scope" --name-only --get-regexp "$pattern"; then
-              echo "Git credential configuration must be absent before repository code runs: $scope" >&2
-              exit 1
-            fi
-          done
-          for name in GH_TOKEN GITHUB_TOKEN GIT_ASKPASS SSH_ASKPASS GIT_SSH GIT_SSH_COMMAND GIT_CONFIG_COUNT; do
-            if printenv "$name" >/dev/null 2>&1; then
-              echo "Credential environment must be absent before repository code runs: $name" >&2
-              exit 1
-            fi
-          done
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: go.mod
-          check-latest: false
-      - name: Normalize checkout line endings (Windows)
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          # Windows runner 全局 autocrlf=true 会把文本文件检出为 CRLF，导致 gofmt/tidy/
-          # 合同测试假失败。关闭 local autocrlf 后由 git 原生重写全部工作树文件为 LF
-          # （checkout-index 不经 MSYS2 文本转换，二进制判定交给 git 自身）。
-          git config core.autocrlf false
-          git checkout-index -f -u -a
-          # 重写工作树后刷新索引 stat 缓存，避免 git status 按旧 stat 误报 M。
-          git update-index --refresh >/dev/null 2>&1 || true
+      - *checkout
+      - *credentials
+      - *minimum-go
+      - *windows-lf
       - name: Run golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
-        with:
-          version: v2.14.0          # 支持 Go 1.27.5 的导出数据格式。
-          args: --timeout=5m
+        with: *lint-options
 
   integration:
     name: Integration (MySQL + Redis)
-    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Verify checkout credentials are absent
-        shell: bash
-        run: |
-          set -euo pipefail
-          pattern='^(http\..*\.extraheader|credential\..*|core\.askpass|url\..*\.insteadof)$'
-          for scope in --local --global; do
-            if git config "$scope" --name-only --get-regexp "$pattern"; then
-              echo "Git credential configuration must be absent before repository code runs: $scope" >&2
-              exit 1
-            fi
-          done
-          for name in GH_TOKEN GITHUB_TOKEN GIT_ASKPASS SSH_ASKPASS GIT_SSH GIT_SSH_COMMAND GIT_CONFIG_COUNT; do
-            if printenv "$name" >/dev/null 2>&1; then
-              echo "Credential environment must be absent before repository code runs: $name" >&2
-              exit 1
-            fi
-          done
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: go.mod
-          check-latest: false
+      - *checkout
+      - *credentials
+      - *minimum-go
       - name: Run isolated integration tests
         run: ./scripts/verify-integrations.sh
-      - name: Preserve diagnostics
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: diagnostics-${{ github.job }}-${{ runner.os }}-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/*.jsonl
-            ${{ runner.temp }}/*probe.log
-            ${{ runner.temp }}/toolkit-integration-*
-          retention-days: 7
+      - *diagnostics
 
   vuln:
     name: Vulnerability Scan
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Verify checkout credentials are absent
-        shell: bash
-        run: |
-          set -euo pipefail
-          pattern='^(http\..*\.extraheader|credential\..*|core\.askpass|url\..*\.insteadof)$'
-          for scope in --local --global; do
-            if git config "$scope" --name-only --get-regexp "$pattern"; then
-              echo "Git credential configuration must be absent before repository code runs: $scope" >&2
-              exit 1
-            fi
-          done
-          for name in GH_TOKEN GITHUB_TOKEN GIT_ASKPASS SSH_ASKPASS GIT_SSH GIT_SSH_COMMAND GIT_CONFIG_COUNT; do
-            if printenv "$name" >/dev/null 2>&1; then
-              echo "Credential environment must be absent before repository code runs: $name" >&2
-              exit 1
-            fi
-          done
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          # 使用最低支持版本扫描；标准库漏洞必须通过显式提升基线修复，不能被浮动工具链掩盖。
-          go-version-file: go.mod
-          check-latest: false
+      - *checkout
+      - *credentials
+      - *minimum-go
       - name: govulncheck
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@v1.6.0
@@ -697,7 +485,7 @@ jobs:
   ci-result:
     name: CI result
     if: always()
-    needs: [workflow-lint, test, windows-sandbox-security, linux-root-sandbox-security, toolchain-compatibility, examples, lint, integration, vuln]
+    needs: [workflow-lint, test, windows-sandbox-security, linux-root-sandbox-security, toolchain-compatibility, lint, integration, vuln]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -707,7 +495,11 @@ jobs:
         run: |
           python3 - <<'PYCODE'
           import json, os
-          failed = {name: value['result'] for name, value in json.loads(os.environ['RESULTS']).items() if value['result'] != 'success'}
+          jobs = json.loads(os.environ['RESULTS'])
+          quick = jobs['workflow-lint'].get('outputs', {}).get('quick') == 'true'
+          full_only = {'windows-sandbox-security', 'linux-root-sandbox-security', 'toolchain-compatibility'}
+          failed = {name: job['result'] for name, job in jobs.items()
+                    if job['result'] != ('skipped' if quick and name in full_only else 'success')}
           if failed:
               raise SystemExit('Required CI jobs did not pass: ' + json.dumps(failed))
           PYCODE

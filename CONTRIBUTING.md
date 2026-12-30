@@ -23,6 +23,12 @@ Windows Job 内存门禁使用已有 `gcc` 编译原生 Win32 载荷，保留 51
 
 ## 验证与发布
 
+核心 CI 根据整次 main 推送或 PR 的变更选择验证范围。仅修改 Markdown 的 main 推送沿用原有规则，跳过核心 CI，仍执行 API 检查。
+
+- **日常验证**：常用的纯 Go 包（如 `lang`、`collection`、`cache/redis`）在 Linux 执行构建、vet、全量单测和 race、示例、lint、tidy、漏洞扫描、隔离集成、工作流和发布脚本检查。具体目录和平台特征见 [ci.yml](.github/workflows/ci.yml)。
+- **完整验证**：平台相关代码、依赖、CI、未识别范围、缺失比较基线或手动触发时，增加 macOS 和 Windows 原生检查、沙箱专项与 Go 兼容性探针。各平台复用原生作业检查示例，macOS 在同一台机器上运行 lint。
+- **发布资格**：仅完整验证的 main 推送或手动运行生成核心 CI 发布凭据。日常验证通过后，用 `python3 scripts/release.py vX.Y.Z --prepare` 补齐当前 main 的完整验证，完成后再核对资格。已有同一提交的有效完整凭据可直接复用。
+
 PR、main 的自动验证由核心 CI 和 API Compatibility 负责。API 检查以最新稳定已发布 tag 为 base，保留批准 breaking 清单和 `--allow-empty`，归档 API 变更分类与比较输入。发布入口将分类与候选版本一起核对：本项目约定 `v0.x` patch 不得破坏导出 API；`v1` 以后兼容 API 新增至少升 minor，破坏式变更升 major。`v0.x` 的 patch 约定是项目兼容承诺，详见 [COMPATIBILITY.md](COMPATIBILITY.md)。
 
 API 报告中的 base/release 包加载错误会在基线比对前阻断，不生成成功分类或验证凭据。
